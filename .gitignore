@@ -13,3 +13,25 @@ node_modules/
 # Local AI agent tooling
 .agent/
 .serena/
+.claude/
+.mcp.json
+
+# Sensitive credentials
+.env
+.env.local
+
+# Spreadsheets & sensitive assets (member data, keys)
+*.xlsx
+*.pdf
+
+# Scratch, local data and build artefacts
+scratch/
+data/
+tsconfig.tsbuildinfo
+import-report-*.json
+unmatched.csv
+backfill-unparsed.json
+*.mbox
+tsa-pre-demo-backup-*.json
+roster-matches.json
+*.zip
