@@ -2,30 +2,31 @@
  * Loads the real roster and opening balances from the treasurer's spreadsheets
  * into an EMPTY database — the production database, once, at launch.
  *
- *   npm run import:roster                       # dry run: report only
- *   npm run import:roster -- --commit           # write
+ * Save each delivery in its own folder, named for the date the balances are
+ * correct as of:
  *
- * Options:
- *   --roster <file>    default "Database for web.xlsx"   (names, phones, family)
- *   --balances <file>  default "Expense Report for web.xlsx" (Advance, Registration, Membership)
- *   --matches <file>   default "roster-matches.json"    (corrections, see below)
- *   --as-of YYYY-MM-DD default today — the date the opening balances are dated
+ *   data/incoming/2026-12-31/roster.xlsx     names, phones, family
+ *   data/incoming/2026-12-31/balances.xlsx   Advance, Registration, Membership
  *
- * The balances sheet uses short names ("Faraja M."). Each one must match
- * exactly ONE member in the roster. Anything ambiguous or unmatched is listed,
- * never guessed — the previous import guessed, and ended up $70 and two members
- * away from the treasurer's figures. Corrections go in roster-matches.json:
+ *   npm run roster:check    report only, on the newest folder; writes nothing
+ *   npm run roster:load     write to PRODUCTION (.env.production.local)
+ *
+ * A balance row must match exactly ONE member in the roster. Anything ambiguous
+ * or unmatched is listed, never guessed — the previous import guessed, and ended
+ * up $70 and two members away from the treasurer's figures. Corrections go in
+ * roster-matches.json in the same folder:
  *
  *   {
  *     "match": { "Faraja M.": "Faraja Mungai" },
  *     "skip":  ["Name of a row that is not a member"]
  *   }
  *
- * --commit refuses to run unless every balance row is matched or skipped, and
+ * Loading refuses to run unless every balance row is matched or skipped, and
  * unless the database has no members yet. Opening balances become OPENING
  * ledger entries; members then claim their account by phone at first sign-in.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import * as XLSX from 'xlsx';
@@ -34,17 +35,35 @@ import { formatUSD } from '../src/lib/money';
 import { orgDateFromInput, orgIsoDate } from '../src/lib/finance/dates';
 import { recomputeBalances } from '../src/lib/finance/ledger';
 
-const db = new PrismaClient();
 const args = process.argv.slice(2);
-const opt = (name: string, fallback: string) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
-};
 const commit = args.includes('--commit');
-const rosterFile = opt('roster', 'Database for web.xlsx');
-const balancesFile = opt('balances', 'Expense Report for web.xlsx');
-const matchesFile = opt('matches', 'roster-matches.json');
-const asOfInput = opt('as-of', orgIsoDate(new Date()));
+const production = args.includes('--production');
+
+const INCOMING = join('data', 'incoming');
+
+/** The newest dated delivery. The folder name is the date the balances are correct as of. */
+function latestDelivery(): string {
+  const dated = existsSync(INCOMING)
+    ? readdirSync(INCOMING, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(d.name))
+        .map((d) => d.name)
+        .sort()
+    : [];
+  const newest = dated.at(-1);
+  if (!newest) throw new Error(`No delivery found. Put roster.xlsx and balances.xlsx in ${join(INCOMING, 'YYYY-MM-DD')}`);
+  if (newest > orgIsoDate(new Date())) throw new Error(`Folder ${newest} is dated in the future.`);
+  return newest;
+}
+
+/** Production is only ever reached by asking for it; otherwise DATABASE_URL applies. */
+function connect(): PrismaClient {
+  if (!production) return new PrismaClient();
+  const env = existsSync('.env.production.local') ? readFileSync('.env.production.local', 'utf8') : '';
+  const url = env.match(/^DATABASE_URL_UNPOOLED=["']?([^"'\r\n]+)/m)?.[1];
+  if (!url) throw new Error('DATABASE_URL_UNPOOLED is missing from .env.production.local');
+  console.log(`Target: PRODUCTION database at ${new URL(url).hostname}`);
+  return new PrismaClient({ datasourceUrl: url });
+}
 
 /** Corrections carried over from the July import, where the short name differs. */
 const KNOWN_MATCHES: Record<string, string> = {
@@ -91,11 +110,25 @@ const norm = (s: string) =>
     .replace(/\s+/g, ' ')
     .trim();
 
-function sheetRows(file: string): unknown[][] {
+/** Columns are read by position, so a changed layout must stop the import, not be misread. */
+function sheetRows(file: string, headings: string[]): unknown[][] {
   if (!existsSync(file)) throw new Error(`File not found: ${file}`);
   const wb = XLSX.readFile(file);
-  return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' }) as unknown[][];
+  const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' }) as unknown[][];
+  const found = (rows[0] ?? []).map((v) => cell(v).toLowerCase());
+  headings.forEach((h, i) => {
+    if (found[i] !== h) {
+      throw new Error(`${file}: column ${i + 1} should be headed "${h}" but is "${found[i] ?? ''}". The layout has changed.`);
+    }
+  });
+  return rows;
 }
+
+const ROSTER_HEADINGS = [
+  'names', 'phone', 'address', 'parents', 'husband/wife', 'children',
+  'sisters/brothers', 'witnesses/referees', 'phone', 'next of kin', 'phone',
+];
+const BALANCE_HEADINGS = ['no', 'name', 'advance', 'registration', 'membership', 'total'];
 
 /** Roster: one member per named row; rows below it with no name continue it. */
 function parseRoster(rows: unknown[][]): RosterMember[] {
@@ -185,8 +218,13 @@ function candidates(short: string, roster: RosterMember[]): RosterMember[] {
 }
 
 async function main() {
-  const roster = parseRoster(sheetRows(rosterFile));
-  const balances = parseBalances(sheetRows(balancesFile));
+  const asOfInput = latestDelivery();
+  const folder = join(INCOMING, asOfInput);
+  const rosterFile = join(folder, 'roster.xlsx');
+  const balancesFile = join(folder, 'balances.xlsx');
+  const matchesFile = join(folder, 'roster-matches.json');
+  const roster = parseRoster(sheetRows(rosterFile, ROSTER_HEADINGS));
+  const balances = parseBalances(sheetRows(balancesFile, BALANCE_HEADINGS));
   const corrections = existsSync(matchesFile)
     ? (JSON.parse(readFileSync(matchesFile, 'utf8')) as { match?: Record<string, string>; skip?: string[] })
     : {};
@@ -263,11 +301,19 @@ async function main() {
     console.log('\nEvery balance row matches exactly one member.');
   }
 
+  const phoneOf = (m: RosterMember) => toE164(m.phone?.split(/[\/,;]/)[0]?.trim() || null);
+  const unreachable = roster.filter((m) => !phoneOf(m));
+  if (unreachable.length) {
+    console.log(`\nNo usable phone number, so cannot sign in (${unreachable.length}):`);
+    console.log('  ' + unreachable.map((m) => m.names).join('; '));
+  }
+
   if (!commit) {
-    console.log('\nDry run — nothing written. Re-run with --commit when the totals agree with the treasurer.\n');
+    console.log('\nCheck only — nothing written. Run npm run roster:load when the totals agree with the treasurer.\n');
     return;
   }
   if (problems.length) throw new Error('Refusing to write: resolve every item under NEEDS A DECISION first.');
+  const db = connect();
   const existing = await db.member.count();
   if (existing > 0) throw new Error(`Refusing to write: the database already has ${existing} members. This is for an empty database.`);
 
@@ -290,12 +336,11 @@ async function main() {
   const entries: Prisma.LedgerEntryCreateManyInput[] = [];
   for (const m of roster) {
     const id = randomUUID();
-    const firstPhone = m.phone?.split(/[\/,;]/)[0]?.trim() || null;
     members.push({
       id,
       names: m.names,
       phone: m.phone,
-      phoneE164: toE164(firstPhone),
+      phoneE164: phoneOf(m),
       address: m.address || null,
       husbandWife: m.spouse,
       parents: m.parents,
@@ -336,15 +381,18 @@ async function main() {
     },
     { timeout: 120_000 }
   );
-  const noPhone = members.filter((m) => !m.phoneE164).length;
   console.log(`\nImported ${members.length} members and ${entries.length} opening entries.`);
-  if (noPhone) console.log(`${noPhone} members have no usable phone number and cannot sign in until an officer adds one.`);
-  console.log('Next: npm run verify:ledger, then compare the totals with the treasurer.\n');
+
+  // Read back what was written and hold it against the treasurer's figures.
+  const written = await db.ledgerEntry.aggregate({ _sum: { amountCents: true } });
+  const expected = sum((r) => r.advance + r.registration + r.membership, matchedRows);
+  const got = written._sum.amountCents ?? 0;
+  await db.$disconnect();
+  if (got !== expected) throw new Error(`Ledger holds ${formatUSD(got)} but the sheet says ${formatUSD(expected)}. Do not open the portal.`);
+  console.log(`Ledger total ${formatUSD(got)} agrees with the balance sheet.\n`);
 }
 
-main()
-  .catch((err) => {
-    console.error(`\n${err instanceof Error ? err.message : err}\n`);
-    process.exitCode = 1;
-  })
-  .finally(() => db.$disconnect());
+main().catch((err) => {
+  console.error(`\n${err instanceof Error ? err.message : err}\n`);
+  process.exitCode = 1;
+});

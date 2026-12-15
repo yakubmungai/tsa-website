@@ -292,6 +292,21 @@ database has not been touched. In order:
    - Confirm the Neon project really is in `us-west-2` (it is today), so the
      `pdx1` region in `vercel.json` sits next to it.
 
+### Loading the member data
+
+For a new, empty production database this replaces steps 2 to 4 above (it is
+already migrated, as of 2026-12-14, and there are no legacy totals to move).
+
+1. Get the latest member list and balance sheet from the treasurer, in the same
+   layout as before, with full names in both.
+2. Save them as `data/incoming/YYYY-MM-DD/roster.xlsx` and `balances.xlsx`,
+   named for the date the balances are correct as of. `data/` is never committed.
+3. `npm run roster:check` writes nothing. Send the treasurer anything it lists,
+   and record the answers in `roster-matches.json` in the same folder.
+4. When the totals agree with the treasurer, `npm run roster:load`. It writes to
+   the database in `.env.production.local`, once, and checks the ledger total
+   against the sheet.
+
 ### Production settings (Vercel → Production)
 
 | Setting | Value |

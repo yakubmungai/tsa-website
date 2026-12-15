@@ -22,7 +22,8 @@
     "verify:ledger": "tsx --conditions=react-server scripts/verify-ledger.ts",
     "verify:claims": "tsx --conditions=react-server scripts/verify-claims.ts",
     "verify:payments": "tsx --conditions=react-server scripts/verify-payments.ts",
-    "import:roster": "tsx --conditions=react-server scripts/import-roster.ts"
+    "roster:check": "tsx --conditions=react-server scripts/import-roster.ts",
+    "roster:load": "tsx --conditions=react-server scripts/import-roster.ts --commit --production"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

@@ -38,3 +38,6 @@ tsa-pre-demo-backup-*.json
 
 # Member-name corrections for scripts/import-roster.ts
 roster-matches.json
+
+# Member data deliveries for scripts/import-roster.ts (never commit)
+data/
