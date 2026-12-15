@@ -42,10 +42,10 @@ const nextConfig = {
   },
   experimental: {
     serverActions: {
-      // The membership application accepts an ID photo up to 10MB, but the
-      // default Server Action body limit is 1MB — so real phone photos were
-      // failing with an opaque error.
-      bodySizeLimit: '12mb',
+      // The default Server Action body limit is 1MB, which rejects most phone
+      // photos of an ID. Vercel caps request bodies at 4.5MB regardless, so the
+      // membership form shrinks images to fit under that (see src/lib/upload.ts).
+      bodySizeLimit: '5mb',
     },
   },
 }
