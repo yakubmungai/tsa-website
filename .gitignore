@@ -41,3 +41,9 @@ roster-matches.json
 
 # Member data deliveries for scripts/import-roster.ts (never commit)
 data/
+
+# Local agent tooling (never commit)
+.agent/
+.serena/
+.claude/
+.mcp.json
